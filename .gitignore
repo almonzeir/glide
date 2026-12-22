@@ -1,0 +1,18 @@
+# keys, logins and everything Glide learns or sees stays on your PC
+*key*.txt
+.env*
+*.pem
+*firebase-adminsdk*.json
+config.json
+memory.md
+chrome-profile/
+hands-profile/
+claude-cwd/
+claude-system*.txt
+logs/
+skills/
+.venv/
+lib/
+__pycache__/
+*.pyc
+*.log
