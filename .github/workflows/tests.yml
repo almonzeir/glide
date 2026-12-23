@@ -1,0 +1,40 @@
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q .
+      - run: python test_core.py
+      - run: python test_parts.py
+      - run: python test_tidy.py
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      GLIDE_CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install this version like a new user
+        shell: powershell
+        run: |
+          git archive --format=zip --prefix=glide/ -o "$env:RUNNER_TEMP\g.zip" HEAD
+          .\install.ps1 -Dir "$env:RUNNER_TEMP\Glide" -Zip "$env:RUNNER_TEMP\g.zip" -NoShortcuts
+      - name: The installed copy loads
+        shell: powershell
+        run: |
+          Set-Location "$env:RUNNER_TEMP\Glide\app"
+          py -3.12 -c "import glide, settings, link, glide_mcp; print('loads')"

@@ -1,3 +1,3 @@
 @echo off
 cd /d "%~dp0"
-start "" ".venv\Scripts\pythonw.exe" "%~dp0glide.py"
+start "" pyw -3.12 "%~dp0glide.py"

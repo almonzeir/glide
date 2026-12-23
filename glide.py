@@ -32,6 +32,9 @@ try:  # physical-pixel coordinates everywhere (before any window/screen call)
 except Exception:
     ctypes.windll.user32.SetProcessDPIAware()
 
+_LIB = pathlib.Path(__file__).resolve().parent / "lib"      # packages the installer put next to Glide
+if _LIB.is_dir():
+    sys.path.insert(0, str(_LIB))
 import comtypes
 import comtypes.client
 import httpx
@@ -46,6 +49,7 @@ from google.genai import types
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import hands
+import models
 import proof
 import skills
 import tidy
@@ -59,7 +63,11 @@ LOG_DIR.mkdir(exist_ok=True)
 MEMORY_FILE = HERE / "memory.md"
 
 DEFAULTS = {
-    "brain": "max",                      # max (Haiku on your own Claude Max login, free Gemini as backup) | free (Gemini free key only, never spends) | auto (OpenRouter, paid) | jev | gemini
+    "brain": "max",                      # max (Haiku on your own Claude Code login, free Gemini as backup) | free (Gemini free key only) | custom (provider + model below) | auto (OpenRouter, paid) | jev | gemini
+    "provider": "openrouter", "model": "", "base_url": "",     # brain "custom": see models.py. It is never swapped for another AI
+    "mode": "act",                       # act | preview (show first, then ask) | guide (you do the steps)
+    "ask_every": False,                  # ask before every step that changes anything
+    "mcp": False,                        # other agents on this PC may offer tasks (you allow each one)
     "free_models": ["gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.1-flash-lite"],
     "claude_model": "haiku",
     "hedge_seconds": 3.0,                # no answer after this long: also ask the next free model, first answer wins
@@ -85,7 +93,16 @@ DEFAULTS = {
 CFG_FILE = HERE / "config.json"
 if not CFG_FILE.exists():
     CFG_FILE.write_text(json.dumps(DEFAULTS, indent=2))
-CFG = {**DEFAULTS, **json.loads(CFG_FILE.read_text())}
+CFG = {**DEFAULTS, **json.loads(CFG_FILE.read_text(encoding="utf-8"))}
+
+
+def save_config(new):
+    """Change settings now and for next time."""
+    CFG.update(new)
+    on_disk = {**json.loads(CFG_FILE.read_text(encoding="utf-8")), **new}
+    part = CFG_FILE.with_suffix(".part")
+    part.write_text(json.dumps(on_disk, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(part, CFG_FILE)
 
 HOTKEY_BAR, HOTKEY_MIC, HOTKEY_STOP, HOTKEY_HANDS = "ctrl+alt+g", "ctrl+alt+m", "ctrl+alt+x", "ctrl+alt+h"
 SPEAKING = {"until": 0.0}   # when Glide's own voice stops (so hands-free doesn't hear itself)
@@ -872,7 +889,9 @@ class GeminiBrain:
     name = "Gemini"
 
     def __init__(self):
-        key = os.environ.get("GEMINI_API_KEY") or read_key(".gemini-key.txt")
+        key = models.get_key("google")
+        if not key:
+            raise PermissionError("no Gemini key")
         self.client = genai.Client(api_key=key, http_options=types.HttpOptions(
             timeout=45000, retry_options=types.HttpRetryOptions(attempts=1)))
         self.model = CFG["gemini_model"]
@@ -1063,11 +1082,15 @@ class ClaudeMaxBrain:
         atexit.register(self.close)
         self.spare = self._start()
 
-    @classmethod
-    def for_hand(cls):
+    @staticmethod
+    def hand_tools():
         specs = [t for t in TOOL_SPECS if t[0] in hands.TOOLS and t[0] != "done"]
         specs.append(("done", "Finish the job.", P(result={"type": "string"}, quotes={"type": "array", "items": {"type": "string"}}), ["result"]))
-        return cls(specs, hands.system_text, spare=False, tag="-hand")
+        return specs
+
+    @classmethod
+    def for_hand(cls):
+        return cls(cls.hand_tools(), hands.system_text, spare=False, tag="-hand")
 
     def _start(self):
         import subprocess
@@ -1261,28 +1284,49 @@ class ClaudeMaxBrain:
         return "", calls
 
 
+CLERK = "You are a careful clerk inside a program. Answer every message with ONE JSON object and nothing else: no explanation, no markdown."
+
+
+def make_ai(plain=None, hand=False, spare=True):
+    """A separate AI of the kind you chose: plain = answers with JSON (contracts, notes), hand = works in one window.
+    None if that kind cannot be split up (the free Gemini setup)."""
+    if CFG["brain"] == "max":
+        return ClaudeMaxBrain.for_hand() if hand else ClaudeMaxBrain(plain=plain, tag="-clerk" if plain else "", spare=spare)
+    if CFG["brain"] != "custom":
+        return None
+    specs = ClaudeMaxBrain.hand_tools() if hand else TOOL_SPECS
+    return models.AnyBrain(CFG, specs, hands.system_text if hand else system_prompt, ClaudeMaxBrain.parse, plain)
+
+
 def make_brains():
     """Returns (smart brains, fast brains, gemini). Each list is tried in order until one answers."""
-    gem = GeminiBrain()
+    try:
+        gem = GeminiBrain()                 # also writes down what you say
+    except PermissionError:
+        gem = None
+    if CFG["brain"] == "custom":            # your choice only: a model on this PC must never turn into a cloud one
+        b = make_ai()
+        return [b], [b], gem
     if CFG["brain"] in ("max", "free"):
-        brains = [FreeBrain(gem)]
+        brains = [FreeBrain(gem)] if gem else []
         if CFG["brain"] == "max":
             try:
                 brains.insert(0, ClaudeMaxBrain())
             except Exception as e:
                 print("Claude Max not available:", e)
         return brains, brains, gem
-    key = os.environ.get("OPENROUTER_API_KEY") or read_key(".openrouter-key.txt")
+    key = models.get_key("openrouter")
+    backup = [gem] if gem else []
     if CFG["brain"] == "gemini" or not key:
-        return [gem], [gem], gem
+        return backup, backup, gem
     jev = RouterBrain(key, CFG["jev_model"], "Jev", smart=True)
     fast = [RouterBrain(key, m, m.split("/")[-1]) for m in CFG["fast_models"]]
     if CFG["brain"] == "jev":
-        return [jev, *fast, gem], [jev, *fast, gem], gem
+        return [jev, *fast, *backup], [jev, *fast, *backup], gem
     workers = [RouterBrain(key, m, m.split("/")[-1], smart=True) for m in CFG["worker_models"]]
-    smart = [*workers, jev, gem]
+    smart = [*workers, jev, *backup]
     if CFG.get("worker_mode") == "hybrid":
-        return smart, [*fast, *workers, gem], gem
+        return smart, [*fast, *workers, *backup], gem
     return smart, smart, gem
 
 
@@ -1599,13 +1643,14 @@ class UI:
         self.cv.tag_raise(t, box)
         self.cv.tag_raise(t2, box)
 
-    def ask(self, mode, text):
+    def ask(self, mode, text, typed=False):
+        """typed: a yes must be typed, so an Enter meant for another window cannot say it by accident."""
         ev, holder = threading.Event(), {}
         self.bar_reply = (ev, holder)
         self.call(self.status, "")
         if mode == "confirm":
-            self.call(self.question, text, "Enter = yes      Esc = no")
-            self.call(self.show_bar, mode, "Allow?", "yes")
+            self.call(self.question, text, ("Type yes, then Enter" if typed else "Enter = yes") + "      Esc = no")
+            self.call(self.show_bar, mode, "Allow?", "" if typed else "yes")
         else:
             self.call(self.question, text, "Type your answer above, then press Enter")
             self.call(self.show_bar, mode, "Your answer:")
@@ -1920,6 +1965,10 @@ class LiveMixin:
 
 # =========================================================================== agent
 
+HARMLESS = {"plan", "read_text", "read_clipboard", "wait_for", "wait", "annotate", "confirm", "ask_user", "done"}      # change nothing on the PC
+ONE_BY_ONE = "The user approves every single step. The hand and write_note actions are off: do the task yourself, step by step."
+GUIDE_HELP = ("GUIDE MODE: the user does the task and you teach. Each action you give is shown to the user, who does it; then you see the new "
+              "screen. Give ONE action per answer, with a clear label. The hand, write_note, folder and save actions are off.")
 CHAT_APPS = re.compile(r"whatsapp|telegram|messenger|instagram|discord|slack|teams|gmail|mail\.google|outlook|linkedin|"
                        r"x\.com|twitter|facebook|واتساب", re.I)
 SEND_WORDS = re.compile(r"\b(send|post|publish|reply|tweet|submit)\b|إرسال|ارسال|ارسل|نشر", re.I)
@@ -1931,14 +1980,11 @@ class Agent(LiveMixin):
     def __init__(self, ui=None, voice=None, dry_run=False):
         self.ui, self.voice, self.dry_run = ui, voice, dry_run
         self.web, self.web_error = None, None
-        self.smart_brains, self.fast_brains, self.gemini = make_brains()
-        self.brains = self.smart_brains
         self.stop_flag = threading.Event()
         self.busy, self.task_text, self.expect_hands, self.save_lock = False, "", 2, threading.Lock()
         self.elements = []
         self.injecting = 0.0
-        self.live_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY") or read_key(".gemini-key.txt"),
-                                        http_options={"api_version": "v1beta"})
+        self.mode, self.careful, self.step_ok, self.last_result = "act", False, False, None
         self.live_model = None
         self.live_task_text = None
         LAST_MOUSE["travel0"] = REAL["travel"]
@@ -1950,17 +1996,27 @@ class Agent(LiveMixin):
         self.plan, self.notes, self.last_read, self.collected = [], {}, None, []
         self.reads, self.hand_log = [], None
         self.approved_until = 0.0
-        self.pool, self.clerk, self.learner, self.last_request = [], None, None, None
+        self.last_request, self.smart_brains, self.clerk, self.learner, self.pool = None, [], None, None, []
         self._fresh_state()
-        if CFG["brain"] == "max":
-            try:
-                self.clerk = ClaudeMaxBrain(plain="You are a careful clerk inside a program. Answer every message with ONE JSON object and "
-                                                  "nothing else: no explanation, no markdown.", tag="-clerk")
-            except Exception:
-                pass
-        self.cooldown = {}              # brain name -> time it may be tried again
+        self.load_ai()
         if not dry_run:
             start_mouse_hook()
+
+    def load_ai(self):
+        """Start the AI chosen in the settings. Returns what is wrong, or None."""
+        for b in [*self.smart_brains, self.clerk, self.learner, *self.pool]:
+            if hasattr(b, "close"):
+                b.close()
+        self.cooldown = {}              # brain name -> time it may be tried again
+        self.smart_brains, self.fast_brains, self.gemini, self.clerk, self.learner, self.pool = [], [], None, None, None, []
+        try:
+            self.smart_brains, self.fast_brains, self.gemini = make_brains()
+            self.clerk = make_ai(plain=CLERK)
+        except Exception as e:
+            if not self.smart_brains:
+                return str(e)
+        self.live_client = genai.Client(api_key=models.get_key("google"), http_options={"api_version": "v1beta"}) if self.gemini else None
+        return None if self.smart_brains else "No AI is set up yet"
 
     def _fresh_state(self):
         self.kinds, self.prints, self.sources, self.quotes, self.visited = {}, {}, [], [], []
@@ -2095,7 +2151,7 @@ class Agent(LiveMixin):
 
         def go():
             if not self.learner:               # its own AI: studying an old job must never hold up a new one
-                self.learner = ClaudeMaxBrain(plain=self.clerk.plain, tag="-clerk", spare=False)
+                self.learner = make_ai(plain=CLERK, spare=False)
             if template:
                 return skills.save_template(task, template)
             q = f"{skills.COMPILE_HELP}\n\nREQUEST:\n{task}\n\nSTEPS:\n{json.dumps(trace, ensure_ascii=False)}\n\nRESULT CONTRACT:\n{json.dumps(contract, ensure_ascii=False)}"
@@ -2128,7 +2184,7 @@ class Agent(LiveMixin):
         try:
             return self.pool.pop()
         except IndexError:
-            return ClaudeMaxBrain.for_hand()
+            return make_ai(hand=True)
 
     def _ui(self, fn_name, *a):
         if self.ui:
@@ -2187,7 +2243,7 @@ class Agent(LiveMixin):
 
     def think(self, prompt, jpeg, smart=True):
         """smart=True: Jev (decides best model) first. smart=False: fast Gemini first, Jev as backup."""
-        last = None
+        last = RuntimeError("No AI is set up yet. Open Settings from the Glide icon next to the clock.")
         brains = list(self.smart_brains if smart else self.fast_brains)
         ready = [b for b in brains if self.cooldown.get(b.name, 0) <= time.time()] or brains
         for b in ready:
@@ -2198,9 +2254,9 @@ class Agent(LiveMixin):
                 last = e
                 if isinstance(e, (Busy, httpx.TimeoutException)):
                     self.cooldown[b.name] = time.time() + 90   # overloaded: skip it for a while
-                if isinstance(e, PermissionError):  # bad key: stop trying OpenRouter this session
-                    self.smart_brains = [x for x in self.smart_brains if not isinstance(x, RouterBrain)] or [self.gemini]
-                    self.fast_brains = [x for x in self.fast_brains if not isinstance(x, RouterBrain)] or [self.gemini]
+                if isinstance(e, PermissionError) and isinstance(b, RouterBrain):  # bad key: stop trying OpenRouter this session
+                    self.smart_brains = [x for x in self.smart_brains if not isinstance(x, RouterBrain)] or [g for g in [self.gemini] if g]
+                    self.fast_brains = [x for x in self.fast_brains if not isinstance(x, RouterBrain)] or [g for g in [self.gemini] if g]
                     self._ui("status", "OpenRouter key problem - using Gemini")
                 continue
         raise last
@@ -2215,7 +2271,7 @@ class Agent(LiveMixin):
         self.live_task_text = None
         LAST_MOUSE["travel0"] = REAL["travel"]
         try:
-            if CFG.get("live"):
+            if CFG.get("live") and self.live_client:
                 try:
                     result, history = self.run_live(None, mic, log)
                     return self._finish(result, log, spoken_by_model=True)
@@ -2227,7 +2283,7 @@ class Agent(LiveMixin):
             text = self.live_task_text or ""
             if not text:
                 wav = mic.stop_wav()
-                text = self.gemini.transcribe(wav) if wav else ""
+                text = self.gemini.transcribe(wav) if wav and self.gemini else ""
         except Exception as e:
             return self._finish(f"Error: {e}", log)
         log.close()
@@ -2281,7 +2337,9 @@ class Agent(LiveMixin):
             self._ui("status", f"{n_done}/{len(self.plan)}  " + cur.replace("[>]", "").replace("[ ]", "").strip()[:80])
 
     def run(self, task, allow_live=True):
-        self.busy, self.task_text = True, task
+        self.busy, self.task_text, self.last_result = True, task, None
+        self.mode = "act" if self.dry_run else CFG.get("mode") or "act"
+        self.careful = not self.dry_run and (self.mode == "guide" or bool(CFG.get("ask_every")))      # one visible step at a time
         self.stop_flag.clear()
         LAST_MOUSE["pos"] = None
         if not self.dry_run:
@@ -2308,6 +2366,9 @@ class Agent(LiveMixin):
         recent_labels = []
         recent = []                      # signatures of recent actions (catches A,B,A,B loops too)
         try:
+            if self.mode == "preview" and not self._preview(task):
+                result = "Nothing was done."
+                return result
             quick = instant(task)
             if quick:
                 if self.dry_run:
@@ -2315,10 +2376,10 @@ class Agent(LiveMixin):
                     return quick
                 for n, a in quick:
                     out = self.execute(n, a)
-                result = "Done." if "error" not in out else f"Error: {out['error']}"
+                result = "Done." if "error" not in out else "Stopped." if self.stop_flag.is_set() else "Nothing was done." if out.get("approved") is False else f"Error: {out['error']}"
                 history.append(f"instant {quick}")
                 return result
-            if allow_live and CFG.get("live"):
+            if allow_live and CFG.get("live") and self.live_client and not self.careful:
                 try:
                     result, history = self.run_live(task, self.mic, log)
                     if self.dry_run:
@@ -2330,15 +2391,15 @@ class Agent(LiveMixin):
                     self._ui("status", "Switching to step mode...")
             self.worker_active = True
             trace, learnable, relooks = [], True, 0
-            skill, bound, rejected, whole = (skills.get(task) if CFG.get("learn", True) else None), None, 0, False
+            skill, bound, rejected, whole = (skills.get(task) if CFG.get("learn", True) and not self.careful else None), None, 0, False
             self.expect_hands = max(2, web_jobs(task))
-            if web_jobs(task) >= 2 or skill and any(s["name"] == "hands" for s in skill["steps"]):
+            if not self.careful and web_jobs(task) >= 2 or skill and any(s["name"] == "hands" for s in skill["steps"]):
                 self._warm_hands(self.expect_hands)
             known = skill and skill["steps"]
             if skill:
                 self.contract = skill.get("contract") or self.contract
                 self.contract_ready.set()
-            elif CFG.get("learn", True):
+            elif CFG.get("learn", True) and not self.careful:
                 bound = self._bind(task)
                 if bound:
                     known, self.contract, _src = bound
@@ -2353,7 +2414,7 @@ class Agent(LiveMixin):
             if not self.contract_ready.is_set():
                 self._read_contract(task)
             for b in self.smart_brains:
-                b.on_action = self._early_hand
+                b.on_action = None if self.careful else self._early_hand
             if known:
                 trace, whole = self._replay(known, task, history, log)
                 c = self.contract
@@ -2363,7 +2424,10 @@ class Agent(LiveMixin):
                     if bound:
                         self._learn(task, trace, round(time.time() - t_task, 1), bound[2]["template"])
                     return result
-            if before_this and any(s["name"] == "hands" for s in before_this["steps"]):
+            if self.careful:
+                learnable = False
+                warning = GUIDE_HELP if self.mode == "guide" else ONE_BY_ONE
+            elif before_this and any(s["name"] == "hands" for s in before_this["steps"]):
                 self.expect_hands = 4
                 self._warm_hands(4)
                 warning = "Do the whole job with hand actions, all together, like the earlier request."
@@ -2396,6 +2460,8 @@ class Agent(LiveMixin):
                 prompt = self._prompt(task, history, el_text, warning, said_now)
                 read_before, self.last_read = self.last_read, None
                 brain, said, calls = self.think(prompt, jpeg, smart=trouble or step == 1)
+                if self.careful:              # several windows at once cannot be approved or taught step by step
+                    calls = [c for c in calls if c[0] not in ("hand", "hands", "write_note")] or [("plan", {"steps": self.plan or ["[>] " + task[:80]]})]
                 jobs = [a for n, a in calls if n == "hand"]
                 if jobs:                      # all hands start together; what comes after needs their reports, so look again first
                     whole_job = {"jobs": jobs}
@@ -2466,8 +2532,9 @@ class Agent(LiveMixin):
                         self.execute(n, a)
                     idle_plans += 1
                     continue
+                careful_note = (GUIDE_HELP if self.mode == "guide" else ONE_BY_ONE) if self.careful else ""
                 idle_plans = idle_plans + 1 if (not acting and all(c[0] == "plan" for c in calls)) else 0
-                warning = ""
+                warning = careful_note
                 stuck = max(0, stuck - 1) if acting else stuck
                 trouble = False
                 prev_sig, prev_calls = sig, call_sig
@@ -2565,6 +2632,7 @@ class Agent(LiveMixin):
             log.write(json.dumps({"result": result, "secs": round(time.time() - t_task, 1), "cost_usd": round(cost, 5),
                                   "plan": self.plan}, ensure_ascii=False) + "\n")
             log.close()
+            self.last_result = result
             self.busy = False
             self._ui("glow", False)
             self._ui("clear", "ring")
@@ -2575,7 +2643,7 @@ class Agent(LiveMixin):
 
     def _review(self, label):
         """Skydive-style pause before send/post/delete: a few seconds to cancel with Esc twice."""
-        if self.dry_run or time.time() < self.approved_until or not self.ui:
+        if self.dry_run or self.step_ok or time.time() < self.approved_until or not self.ui:
             return True
         secs = float(CFG.get("review_seconds", 3))
         t_end = time.time() + secs
@@ -2588,7 +2656,7 @@ class Agent(LiveMixin):
 
     def _yield_to_user(self):
         """Pause while the user moves the mouse, continue when they stop. True = we paused (look again)."""
-        if not user_is_moving():
+        if self.mode == "guide" or not user_is_moving():        # in guide mode the mouse is yours
             return False
         self._ui("status", "Paused - you have the mouse. I'll continue when you stop.", CREAM)
         while user_is_moving() and not self.stop_flag.is_set():
@@ -2613,7 +2681,7 @@ class Agent(LiveMixin):
         ctx = _t.SimpleNamespace(
             ui=self._ui, stop=self.stop_flag, save_image=save_image, flight=FLIGHT_S if self.ui else 0,
             task=self.task_text, scale=max(1.0, round(area[2] / (2 if expect > 1 else 1) / 1500 * 4) / 4),
-            make_brain=self._hand_brain if CFG["brain"] == "max" else (lambda: None),
+            make_brain=self._hand_brain,
             backup=next((b for b in self.smart_brains if isinstance(b, FreeBrain)), None))
         self.team = hands.Team(ctx, area, expect)
         return self.team
@@ -2648,7 +2716,7 @@ class Agent(LiveMixin):
                 box["ready"] = time.time()
                 facts = "\n\n".join(f"### {t.label}\n{t.result[:2500]}\nexact words from the page: {json.dumps(t.quotes, ensure_ascii=False)[:1500]}" for t in members)
                 sources, why = [x for t in members for x in t.sources + [t.result]] + [self.task_text], ""
-                writer = self.clerk or ClaudeMaxBrain(plain="Answer with ONE JSON object only.", tag="-clerk", spare=False)
+                writer = self.clerk or make_ai(plain=CLERK, spare=False)
                 for _ in range(2):
                     text = str(writer.ask(f"Write a text file for this request: {self.task_text[:1500]}\n\nWHAT TO WRITE: {spec.get('instructions')}\n\n"
                                           + (f"LANGUAGE OF THE TEXT: {self.contract['note_language']}\n\n" if self.contract.get("note_language") else "") +
@@ -2795,7 +2863,7 @@ class Agent(LiveMixin):
         sends = ((name == "key" and re.search(r"enter|return", str(a.get("combo", "")), re.I))
                  or (name == "type_text" and (a.get("press_enter") or "\n" in str(a.get("text") or "")))
                  or (name == "click" and SEND_WORDS.search(label)))
-        if not sends or time.time() < self.approved_until:
+        if not sends or self.step_ok or time.time() < self.approved_until:
             return None
         if self.web and name != "click":
             try:                                # Enter in a search box only searches
@@ -2896,7 +2964,98 @@ class Agent(LiveMixin):
             return to_px(a["x"], a["y"])
         raise ValueError("need an element number or x,y")
 
+    def _preview(self, task):
+        """Show what Glide would do first. True = the user says: do it."""
+        if instant(task):
+            calls = instant(task)
+        else:
+            jpeg, el = self.observe()
+            _b, _s, calls = self.think(self._prompt(task, [], el, "Answer with every action you can predict. This is only shown to the user first.", []), jpeg)
+        rows = [self._in_words(n, a) for n, a in calls if n not in ("plan", "done", "wait", "wait_for")][:9]
+        plan = next((a.get("steps") for n, a in calls if n == "plan"), None)
+        if not rows and isinstance(plan, list):
+            rows = [re.sub(r"\[.\]\s*", "", str(x))[:90] for x in plan[:9]]
+        if self.stop_flag.is_set() or not self.ui:
+            return False
+        return bool(self._ask_back("confirm", "I would start like this:\n\n" + "\n".join(f"{i}. {r}" for i, r in enumerate(rows, 1)) + "\n\nDo it now?"))
+
+    def _in_words(self, name, a):
+        what = str(a.get("label") or "")
+        if a.get("element") and not what:
+            try:
+                what = self.elements[int(a["element"]) - 1][0]
+            except Exception:
+                pass
+        text = a.get("text") or (f"the text saved as {a['from_note']!r}" if a.get("from_note") else "")
+        words = {"click": f"Click {what!r}" if what else "Click the marked place", "hover": f"Point at {what or 'the marked place'}",
+                 "type_text": f"Type: {text}" + ("  then press Enter" if a.get("press_enter") else ""), "key": f"Press {a.get('combo')}",
+                 "scroll": f"Scroll {a.get('direction')}", "open_app": f"Open {a.get('name')}", "open_url": f"Open {a.get('url')}",
+                 "drag": "Drag to the marked place", "hand": f"New window, {a.get('name')}: {a.get('goal')}", "write_note": f"Write a note: {a.get('name')}",
+                 "open_folder": f"Put everything in the folder {a.get('name')!r}", "switch_tab": f"Go to the tab {a.get('match')!r}",
+                 "tidy_downloads": "Sort the Downloads folder", "undo_tidy": "Put the Downloads folder back", "save_picture": "Save this picture",
+                 "screenshot": "Take a screenshot", "save_note": f"Save a note: {a.get('name')}", "remember": f"Remember: {a.get('fact')}"}
+        return re.sub(r"\s*\n\s*", " / ", str(words.get(name) or f"{name} {json.dumps(a, ensure_ascii=False)}"))[:300]
+
+    def _ask_back(self, mode, text):
+        """Ask, then give the keyboard back to the window you were in."""
+        hwnd = user32.GetForegroundWindow()
+        got = self.ui.ask(mode, text)
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(0.15)
+        return got
+
+    def _show_step(self, name, a):
+        """Guide mode: point at the step and wait until the user has done it."""
+        if name not in ("click", "hover", "drag", "scroll", "type_text", "key", "open_app", "open_url"):
+            return {"error": f"guide mode: {name} is not possible. Show the user how to do it with click, type_text, key or open_app"}
+        if name == "type_text" and a.get("from_note"):
+            a = {**a, "text": self.notes.get(a["from_note"], "")}
+        words, spot = self._in_words(name, a), None
+        if name in ("click", "hover", "drag"):
+            spot = to_px(a["x2"], a["y2"]) if name == "drag" else self._point(a)
+            self._ui("ring", *spot, str(a.get("label") or ""))
+        self._ui("question", words, "Your turn. Press the right Ctrl key when you are done.      Esc Esc = stop")
+        if self.voice:
+            self.voice.say(words[:120])
+        end, near, pt = time.time() + 300, 60 * max(1.0, screen_size()[1] / 1080), wt.POINT()
+        try:
+            while user32.GetAsyncKeyState(0xA3) & 0x8000 and time.time() < end:
+                time.sleep(0.02)
+            while time.time() < end and not self.stop_flag.wait(0.015):
+                if user32.GetAsyncKeyState(0xA3) & 0x8000:
+                    return {"ok": True, "done_by": "the user"}
+                if name == "click" and user32.GetAsyncKeyState(1) & 0x8000:
+                    user32.GetCursorPos(ctypes.byref(pt))
+                    if abs(pt.x - spot[0]) < near and abs(pt.y - spot[1]) < near:
+                        time.sleep(0.5)
+                        return {"ok": True, "done_by": "the user"}
+            return {"error": "the user stopped" if self.stop_flag.is_set() else "the user has not done this yet"}
+        finally:
+            self._ui("question", "", "")
+            self._ui("clear", "ring")
+
     def execute(self, name, a):
+        """Every action goes through here: first the mode you chose, then the action itself."""
+        if name in HARMLESS or not self.careful:
+            return self._do(name, a)
+        if not self.ui:
+            return {"error": "nobody is here to approve this step"}
+        try:
+            if self.mode == "guide":
+                return self._show_step(name, a)
+            if name in ("click", "hover"):
+                self._ui("ring", *self._point(a), str(a.get("label") or ""))
+            where = foreground_title()[:80]
+            if not self._ask_back("confirm", self._in_words(name, a) + (f"\n\nin: {where}" if where not in ("", "tk", "Glide") else "")):
+                return {"error": "the user said no to this step. Try another way or finish with done", "approved": False}
+            self.step_ok = True
+            return self._do(name, a)
+        except Exception as e:
+            return {"error": str(e)[:200]}
+        finally:
+            self.step_ok = False
+
+    def _do(self, name, a):
         try:
             blocked = self._send_blocked(name, a)
             if blocked:
@@ -3211,7 +3370,7 @@ def send_correction(agent, ui, wav):
     """Something you said while the worker is busy: transcribe it and hand it to the running task."""
     def go():
         try:
-            text = agent.gemini.transcribe(wav) if wav else ""
+            text = agent.gemini.transcribe(wav) if wav and agent.gemini else ""
         except Exception:
             text = ""
         if text:
@@ -3352,7 +3511,40 @@ class HandsFree:
 
 # =========================================================================== main
 
+def tray(ui, agent, open_settings, on_bar, on_stop):
+    """The Glide icon next to the clock."""
+    import pystray
+    from PIL import ImageDraw
+    img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, 255, 255), 56, fill=INK)
+    d.polygon([(74, 46), (74, 196), (112, 160), (142, 220), (172, 206), (143, 148), (196, 142)], fill=YELLOW)
+    item, menu = pystray.MenuItem, pystray.Menu
+
+    def mode(key, label):          # (pystray accepts only functions with 0-2 arguments)
+        return item(label, lambda: save_config({"mode": key}), checked=lambda _i: (CFG.get("mode") or "act") == key, radio=True)
+
+    def quit_all(icon, _i):
+        agent.stop_flag.set()
+        icon.stop()
+        ui.call(ui.root.quit)
+    import settings
+    icon = pystray.Icon("Glide", img, "Glide", menu(
+        item("Give a task  (Ctrl+Alt+G)", lambda: on_bar(), default=True),
+        item("Stop  (Esc Esc)", lambda: on_stop(), enabled=lambda _i: agent.busy),
+        menu.SEPARATOR,
+        *[mode(key, label) for key, (label, _more) in settings.MODES.items()],
+        menu.SEPARATOR,
+        item("Settings", lambda: open_settings(0)), item("History", lambda: open_settings(2)), item("Check my setup", lambda: open_settings(3)),
+        menu.SEPARATOR, item("Quit", quit_all)))
+    icon.run_detached()
+    return icon
+
+
 def main():
+    if "--doctor" in sys.argv:
+        import doctor
+        sys.exit(doctor.main(CFG, sys.argv))
     if len(sys.argv) > 2 and sys.argv[1] in ("--plan", "--plan-steps"):
         # --plan tries Live first, --plan-steps tests the step loop; neither touches the screen
         print(Agent(dry_run=True).run(" ".join(sys.argv[2:]), allow_live=sys.argv[1] == "--plan"))
@@ -3364,11 +3556,6 @@ def main():
         user32.MessageBoxW(None, "Glide is already running.\nUse Ctrl+Alt+G or Ctrl+Alt+M.", "Glide", 0x40)
         return
 
-    if not (os.environ.get("GEMINI_API_KEY") or read_key(".gemini-key.txt")):
-        user32.MessageBoxW(None, "Glide needs a Gemini API key (free at aistudio.google.com).\n\nSave it in this file:\n"
-                           f"{HOME / '.gemini-key.txt'}", "Glide", 0x40)
-        return
-
     root = tk.Tk()
     root.withdraw()
     ui = UI(root)
@@ -3378,12 +3565,72 @@ def main():
     state = {"recording": False}
 
     def start_task(text):
+        if not agent.smart_brains:
+            open_settings(0)
+            return
         if agent.busy:
             ui.call(ui.status, "Busy - press Ctrl+Alt+X to stop first", RED, 3)
             return
         threading.Thread(target=agent.run, args=(text,), daemon=True).start()
 
     ui.on_task = start_task
+    win, served, one = {"w": None}, {"s": None}, threading.Lock()
+
+    def from_agent(d):
+        """A command from another agent on this PC (link.py)."""
+        if d.get("command") == "status":
+            return {"working": agent.busy, "task": agent.task_text, "result": agent.last_result, "proof": [{"what": t, "ok": ok} for t, ok, _ in agent.receipt]}
+        if d.get("command") == "stop":
+            on_stop()
+            return {"ok": True}
+        task = str(d.get("task") or "").strip()[:4000]
+        if d.get("command") != "run" or not task:
+            return {"error": "unknown command or empty task"}
+        if not one.acquire(blocking=False):
+            return {"error": "Glide is already asking the user about another task"}
+        try:
+            if agent.busy or ui.bar_reply:
+                return {"error": "Glide is busy"}
+            shown = task if len(task) <= 900 else task[:900] + f"\n... and {len(task) - 900} more characters"
+            if not ui.ask("confirm", "Another program wants Glide to do this:\n\n" + shown, typed=True):
+                return {"error": "the user did not allow it"}
+            if agent.busy:
+                return {"error": "Glide is busy"}
+            agent.busy, agent.last_result = True, None
+            threading.Thread(target=agent.run, args=(task,), daemon=True).start()
+            return {"started": True}
+        finally:
+            one.release()
+
+    def serve():
+        import link
+        if CFG.get("mcp") and not served["s"]:
+            served["s"] = link.Server(from_agent)
+        elif not CFG.get("mcp") and served["s"]:
+            served["s"].close()
+            served["s"] = None
+
+    def apply(new):
+        """From the settings window. Returns what is wrong, or None."""
+        ai = "brain" in new
+        if ai and agent.busy:
+            return "Glide is working. Stop it first, then save."
+        save_config(new)
+        if "mcp" in new:
+            serve()
+        return agent.load_ai() if ai else None
+
+    def show_settings(tab=0):
+        import settings
+        if win["w"] and win["w"].w.winfo_exists():
+            win["w"].nb.select(tab)
+            win["w"].w.lift()
+            return
+        win["w"] = settings.Window(root, CFG, apply, start_task, LOG_DIR, ui.scale, tab)
+        exclude_from_capture(int(win["w"].w.wm_frame(), 16))
+
+    def open_settings(tab=0):
+        ui.call(show_settings, tab)
 
     def on_bar():
         if not agent.busy:
@@ -3392,6 +3639,9 @@ def main():
     agent.mic = mic
 
     def on_mic():
+        if not agent.gemini:
+            ui.call(ui.status, "Voice needs a free Gemini key: open Settings", RED, 4)
+            return
         if not mic.recording:
             if agent.busy and not (agent.live_active or agent.worker_active):
                 return
@@ -3419,7 +3669,7 @@ def main():
         ui.call(ui.status, "Stopping...", RED)
 
     hands = None
-    if CFG.get("hands_free"):
+    if CFG.get("hands_free") and agent.gemini:
         try:
             hands = HandsFree(agent, ui, mic)
             hands.start()
@@ -3448,9 +3698,15 @@ def main():
             down = pressed
     threading.Thread(target=watch_esc, daemon=True).start()
 
-    brain = f"{agent.smart_brains[0].name} + {agent.fast_brains[0].name}"
-    hint = 'say "Hey Jarvis"' if hands else "Ctrl+Alt+M to talk"
-    ui.call(ui.status, f"Glide ready - {hint}, or Ctrl+Alt+G to type", YELLOW, 5)
+    try:
+        tray(ui, agent, open_settings, on_bar, on_stop)
+    except Exception as e:
+        print("No icon next to the clock:", e)
+    serve()
+    hint = 'say "Hey Jarvis", or ' if hands else ""
+    ui.call(ui.status, f"Glide ready - {hint}Ctrl+Alt+G to type", YELLOW, 5)
+    if not agent.smart_brains:
+        open_settings(0)
     if taken:
         ui.call(ui.status, "Another app is using: " + ", ".join(taken), RED, 8)
     root.mainloop()

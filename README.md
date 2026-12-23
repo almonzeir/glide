@@ -1,10 +1,11 @@
 <p align="center"><img src="assets/hero.svg" width="100%" alt="Glide. One request. Four hands. Proof at the end."></p>
 
-<h3 align="center">The open-source, Skydive-style agent for Windows that has to prove it's done.</h3>
+<h3 align="center">The Windows agent that does four things at once, and has to prove it's done.</h3>
 
 <p align="center">
 <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-F5B70E?style=flat-square&labelColor=0E0E0C">
-<img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-4CC9F0?style=flat-square&labelColor=0E0E0C">
+<img alt="Any model" src="https://img.shields.io/badge/AI-any%20model-4CC9F0?style=flat-square&labelColor=0E0E0C">
+<a href="https://github.com/almonzeir/glide/actions/workflows/tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/almonzeir/glide/tests.yml?style=flat-square&labelColor=0E0E0C&label=tests"></a>
 <img alt="MIT license" src="https://img.shields.io/badge/License-MIT-7AE582?style=flat-square&labelColor=0E0E0C">
 </p>
 
@@ -35,17 +36,22 @@ One or two runs each, with Claude Haiku. Your internet and PC will change the nu
 
 ## Start
 
-You need Windows, [Python 3.12](https://www.python.org/downloads/), Google Chrome and a [free Gemini key](https://aistudio.google.com/apikey).
+Open **PowerShell** on Windows 11 and paste this line. You don't need Python or admin rights.
 
-```bat
-git clone https://github.com/almonzeir/glide.git
-cd glide
-setup.bat
+```powershell
+irm https://raw.githubusercontent.com/almonzeir/glide/main/install.ps1 | iex
 ```
 
-1. Save your Gemini key in `C:\Users\<you>\.gemini-key.txt`.
-2. For the full experience, install [Claude Code](https://code.claude.com) and sign in with your own account. Glide then thinks with Claude Haiku. Contracts, learned skills and most of our testing depend on it.
-3. Double-click `Glide.bat`.
+Glide opens its settings if no AI is ready yet. Pick one:
+
+| AI | Cost | Good to know |
+|---|---|---|
+| **Claude Haiku** through your own [Claude Code](https://code.claude.com) login | Your Claude plan | Recommended. Almost all testing was done with it |
+| **Gemini** | Free key, with limits | Also turns on voice |
+| **Your own key**: OpenRouter, Anthropic, OpenAI, Google, DeepSeek or another server | What your provider charges | Choose a model that understands pictures |
+| **A model on your PC** with Ollama or LM Studio | Free | Your screen stays on your PC. Slower |
+
+Run the same line again to update. Your settings, history and learned jobs stay.
 
 | Press | To |
 |---|---|
@@ -54,6 +60,22 @@ setup.bat
 | `Esc` `Esc` | Stop at once |
 | `Ctrl` `Alt` `M` | Push to talk |
 | `Ctrl` `Alt` `H` | Turn listening on or off |
+
+## You decide how much it may do
+
+<img src="assets/settings.png" width="460" align="right" alt="Glide settings: do it, show me first, teach me, ask me before every step">
+
+**Do it.** Glide does the task.
+
+**Show me first.** You see the steps it would start with. Nothing happens until you say yes.
+
+**Teach me.** Glide points, you click. Good for learning a new app.
+
+**Ask me before every step.** The strictest choice. Every action that changes something waits for you.
+
+Change it from the Glide icon next to the clock. You'll also find your past tasks there, with **Run again**, and **Check my setup**, which tells you what is missing and how to fix it.
+
+<br clear="right">
 
 ## Try these
 
@@ -85,21 +107,36 @@ Most agents work in a queue: look, think, click, repeat. Glide's AI writes the w
 | `skills.py` | Learned jobs, and reusing them for a new subject |
 | `browser.py` | Reads and clicks web pages directly |
 | `tidy.py` | Sorting Downloads, and undo |
+| `models.py` | Any AI model, and your encrypted keys |
+| `settings.py`, `doctor.py` | The settings window and the setup check |
+| `link.py`, `glide_mcp.py` | Lets Claude Code and other agents offer Glide a task |
+
+## Use it from Claude Code
+
+Turn on **Let Claude Code and other agents use Glide** in the settings, then run this once in PowerShell. It needs Python on your PATH.
+
+```powershell
+claude mcp add glide -- python "$env:LOCALAPPDATA\Glide\app\glide_mcp.py"
+```
+
+Now Claude Code can hand Glide a task and read back the result with its proof. You allow each task by typing yes on your screen.
 
 ## Safety
 
 - **The hands have no logins.** They use a separate browser, and buttons such as send, buy and delete are blocked for them.
 - **Messages need your yes.** In chat and mail apps, only a clear "yes" counts.
 - **You can always stop it.** Press Esc twice. If you move the mouse, Glide pauses.
-- **Your screen is sent to the AI you use** (Anthropic or Google) while a task runs. Close private windows first.
-- Keys, logins, logs and learned skills stay on your PC, and `.gitignore` keeps them out of Git.
+- **Your screen is sent to the AI you use** while a task runs. Close private windows first. With a model on your PC it stays there (Ollama models with "cloud" in the name are the exception). Voice always uses Google.
+- **A model you picked yourself is never swapped** for another one behind your back.
+- Keys saved in the settings are encrypted by Windows. Logins, logs and learned skills stay on your PC, and `.gitignore` keeps them out of Git.
 
 An agent that controls a PC can make mistakes. Watch it work, and don't use it for banking or anything you can't undo.
 
 ## Honest limits
 
 - This is an early project, tested on **one** Windows 11 PC.
-- Without Claude Code it runs on free Gemini only, which has been tested far less with several hands.
+- Other models are new here. We checked single steps with Gemma 4 on a laptop, but not whole jobs with four hands.
+- openSkydive and Open Skydive run on Mac and Linux too. Glide doesn't.
 - Voice and sending messages worked in earlier versions, but have not been retested in this one.
 - Learned skills sometimes choose clumsy search words. We asked for news about Sudan's pyramids and got a football club called Pyramids.
 - It has never been raced against Skydive, so we don't claim to beat it.
@@ -107,15 +144,18 @@ An agent that controls a PC can make mistakes. Watch it work, and don't use it f
 ## Test it
 
 ```bat
-.venv\Scripts\python test_core.py
-.venv\Scripts\python bench.py mine 1 2 5
+git clone https://github.com/almonzeir/glide.git
+cd glide
+setup.bat
+py -3.12 test_parts.py
+py -3.12 bench.py mine 1 2 5
 ```
 
 `bench.py` runs real tasks on your screen and judges them from outside, not with Glide's own checker.
 
 ## Standing on shoulders
 
-Inspired by OpenAI's Skydive and [Freefall](https://github.com/walidboulanouar/freefall). The ideas have good company in research: [LLMCompiler](https://arxiv.org/abs/2312.04511) (parallel plans), [Agent Workflow Memory](https://arxiv.org/abs/2409.07429) and [PreAct](https://arxiv.org/abs/2606.17929) (reusing jobs), and [The Art of Building Verifiers](https://arxiv.org/abs/2604.06240) (checking agents).
+Inspired by OpenAI's Skydive and [Freefall](https://github.com/walidboulanouar/freefall). The choice of models, modes and agent access follows good ideas from [openSkydive](https://github.com/ThinkFlowLab/openSkydive) and [Open Skydive](https://github.com/Valen-Team/open-skydive), written from scratch here. The ideas have good company in research: [LLMCompiler](https://arxiv.org/abs/2312.04511) (parallel plans), [Agent Workflow Memory](https://arxiv.org/abs/2409.07429) and [PreAct](https://arxiv.org/abs/2606.17929) (reusing jobs), and [The Art of Building Verifiers](https://arxiv.org/abs/2604.06240) (checking agents).
 
 Glide is an independent project, not connected to OpenAI, Anthropic or Google.
 

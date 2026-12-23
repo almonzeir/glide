@@ -1,11 +1,8 @@
 @echo off
+rem For a copy you cloned yourself. Everyone else: use the one-line installer in the README.
 cd /d "%~dp0"
-echo Installing Glide...
-py -3.12 -m venv .venv || (echo Python 3.12 is needed: https://www.python.org/downloads/ & pause & exit /b 1)
-.venv\Scripts\python -m pip install -q --upgrade pip
-.venv\Scripts\python -m pip install -q -r requirements.txt || (echo Installing the packages failed. & pause & exit /b 1)
-.venv\Scripts\python -c "import glide; glide.get_voice()" || echo The "Hey Jarvis" voice files could not be downloaded. Typing still works.
-.venv\Scripts\python test_core.py || (pause & exit /b 1)
-echo.
-echo Done. Put your free Gemini key in %USERPROFILE%\.gemini-key.txt, then start Glide.bat
+py -3.12 -m pip install -q --disable-pip-version-check --only-binary :all: --upgrade --target lib -r requirements.txt || (echo Python 3.12 is needed: https://www.python.org/downloads/ & pause & exit /b 1)
+py -3.12 doctor.py --voice-files
+py -3.12 test_core.py || (pause & exit /b 1)
+echo Done. Start Glide.bat
 pause
