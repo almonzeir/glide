@@ -7,7 +7,7 @@ Glide may say "done".
 Hotkeys (work from any app):
   Ctrl+Alt+G      type a task (Enter to run, Esc to close)
   "Hey Jarvis"    say a task (Ctrl+Alt+H turns listening on/off)
-  Ctrl+Alt+M      start / stop talking (push-to-talk)
+  Ctrl+Alt+M      start / end a live call: talk, interrupt, change the task while it works
   Ctrl+Alt+X      stop at once (or press Esc twice)
 
 Settings: config.json next to this file. Memory: memory.md next to this file.
@@ -82,6 +82,7 @@ DEFAULTS = {
     "speak": True,                       # say the result out loud
     "demo_mode": False,                  # True = overlay visible to screen recorders (for filming demos)
     "live": False,                       # True = old v3: Gemini Live drives the whole task (weak on long tasks)
+    "live_call": True,                   # Ctrl+Alt+M and "Hey Jarvis" start a live call (off = record one command)
     "hands_free": True,                  # always listening for the wake word (Ctrl+Alt+H toggles)
     "wake_word": "hey_jarvis",
     "wake_threshold": 0.5,
@@ -1395,6 +1396,7 @@ class UI:
         self.bar = bar
         self.bar_mode = None
         self.bar_reply = None
+        self.asking = ""
         self.comp_at = self.flight = None
         self.on_task = None
         self._status_job = None
@@ -1625,6 +1627,25 @@ class UI:
             holder["value"] = "" if mode == "ask" else False
             ev.set()
 
+    def answer(self, text):
+        """An answer that was spoken in a live call. Only for questions, never for approvals."""
+        if self.bar_mode == "ask" and self.bar_reply:
+            self.entry.delete(0, "end")
+            self.entry.insert(0, text)
+            self._submit()
+
+    def call_badge(self, text, color="#7AE582"):
+        """The line at the top while a live call is on."""
+        self.cv.delete("call")
+        if not text:
+            return
+        k = self.scale
+        t = self.cv.create_text(self.w // 2, int(34 * k), text=text, fill=CREAM, font=("Segoe UI Semibold", 13), tags="call")
+        x1, y1, x2, y2 = self.cv.bbox(t)
+        b = self.cv.create_rectangle(x1 - 40 * k, y1 - 9 * k, x2 + 18 * k, y2 + 9 * k, fill=INK, outline=color, width=3, tags="call")
+        self.cv.create_oval(x1 - 26 * k, (y1 + y2) / 2 - 6 * k, x1 - 14 * k, (y1 + y2) / 2 + 6 * k, fill=color, outline="", tags="call")
+        self.cv.tag_raise(t, b)
+
     def question(self, text, hint):
         """The whole question in a big box right under the typing bar."""
         self.cv.delete("question")
@@ -1646,6 +1667,7 @@ class UI:
     def ask(self, mode, text, typed=False):
         """typed: a yes must be typed, so an Enter meant for another window cannot say it by accident."""
         ev, holder = threading.Event(), {}
+        self.asking = text
         self.bar_reply = (ev, holder)
         self.call(self.status, "")
         if mode == "confirm":
@@ -3146,6 +3168,7 @@ class Agent(LiveMixin):
                 self._ui("status", f"Key: {a['combo']}")
                 self.injecting = time.time()
                 keyboard.send(a["combo"])
+                time.sleep(0.15)              # let the app react, or the first letter typed next gets lost
             elif name == "scroll":
                 px, py = self._point(a) if ("element" in a or "x" in a) else (screen_size()[0] // 2, screen_size()[1] // 2)
                 self._ui("ring", px, py, f"scroll {a['direction']}")
@@ -3400,6 +3423,7 @@ class HandsFree:
     """Always listening ON THIS PC for the wake word ("Hey Jarvis"). Nothing leaves the PC until it hears it.
     After the wake word, your voice streams into the live session; a local speech detector ends your turn."""
     CHUNK = 1280  # 80 ms at 16 kHz
+    fresh = False
 
     def __init__(self, agent, ui, mic):
         _skip_unused_part()
@@ -3417,6 +3441,7 @@ class HandsFree:
         self.t_start = self.t_voice = 0.0
         self.spoke = False
         self.cont_until = 0.0
+        self.call = None                # a live call (call.py), if switched on
 
     def start(self):
         self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=self.CHUNK,
@@ -3482,6 +3507,12 @@ class HandsFree:
             self.was_busy = busy
             if not self.enabled:
                 continue
+            if self.call and self.call.active:
+                self.follow_until, self.fresh = 0.0, True      # the call has its own microphone
+                continue
+            if self.fresh:
+                self.wake.reset()
+                self.fresh = False
             if self.listening:
                 self.mic.feed(chunk)
                 if self._speech(chunk) > 0.5:
@@ -3498,7 +3529,13 @@ class HandsFree:
             except Exception:
                 score = 0.0
             if score >= CFG["wake_threshold"]:
-                self._begin_turn()
+                if self.call and CFG.get("live_call"):
+                    self.wake.reset()
+                    self.call.start()
+                else:
+                    self._begin_turn()
+                continue
+            if self.call and CFG.get("live_call"):
                 continue
             # no wake word needed right after a task, or when it asked you a question
             follow = ((not busy and now < self.follow_until) or (self.agent.live_active and self.agent.awaiting_answer)
@@ -3511,7 +3548,7 @@ class HandsFree:
 
 # =========================================================================== main
 
-def tray(ui, agent, open_settings, on_bar, on_stop):
+def tray(ui, agent, open_settings, on_bar, on_stop, on_mic):
     """The Glide icon next to the clock."""
     import pystray
     from PIL import ImageDraw
@@ -3531,6 +3568,7 @@ def tray(ui, agent, open_settings, on_bar, on_stop):
     import settings
     icon = pystray.Icon("Glide", img, "Glide", menu(
         item("Give a task  (Ctrl+Alt+G)", lambda: on_bar(), default=True),
+        item("Live call  (Ctrl+Alt+M)", lambda: on_mic()),
         item("Stop  (Esc Esc)", lambda: on_stop(), enabled=lambda _i: agent.busy),
         menu.SEPARATOR,
         *[mode(key, label) for key, (label, _more) in settings.MODES.items()],
@@ -3618,7 +3656,9 @@ def main():
         save_config(new)
         if "mcp" in new:
             serve()
-        return agent.load_ai() if ai else None
+        problem = agent.load_ai() if ai else None
+        phone.client = agent.live_client
+        return problem
 
     def show_settings(tab=0):
         import settings
@@ -3638,9 +3678,23 @@ def main():
 
     agent.mic = mic
 
+    import call
+    try:
+        _skip_unused_part()             # the call uses the small speech detector of the wake word
+    except Exception:
+        pass
+    phone = call.Call(agent, ui, None, CFG["live_models"], screenshot_jpeg)
+
     def on_mic():
         if not agent.gemini:
             ui.call(ui.status, "Voice needs a free Gemini key: open Settings", RED, 4)
+            return
+        if phone.active:
+            phone.hang_up()
+            return
+        if CFG.get("live_call"):
+            phone.client = agent.live_client
+            phone.start()
             return
         if not mic.recording:
             if agent.busy and not (agent.live_active or agent.worker_active):
@@ -3666,12 +3720,15 @@ def main():
 
     def on_stop():
         agent.stop_flag.set()
+        phone.my_task = False
         ui.call(ui.status, "Stopping...", RED)
 
     hands = None
     if CFG.get("hands_free") and agent.gemini:
         try:
             hands = HandsFree(agent, ui, mic)
+            phone.client = agent.live_client
+            hands.call = phone
             hands.start()
         except Exception as e:
             ui.call(ui.status, f"Hands-free off: {str(e)[:60]}", RED, 6)
@@ -3699,7 +3756,7 @@ def main():
     threading.Thread(target=watch_esc, daemon=True).start()
 
     try:
-        tray(ui, agent, open_settings, on_bar, on_stop)
+        tray(ui, agent, open_settings, on_bar, on_stop, on_mic)
     except Exception as e:
         print("No icon next to the clock:", e)
     serve()

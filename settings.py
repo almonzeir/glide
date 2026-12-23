@@ -226,6 +226,7 @@ class Window:
         tk.Frame(p, bg=LINE, height=1).pack(fill="x", pady=int(10 * k))
         for key, label, more in (
                 ("ask_every", "Ask me before every step", "The safest choice, and the slowest. Four hands are off while this is on."),
+                ("live_call", "Live call", "Ctrl+Alt+M starts and ends it. While it is on, your voice goes to Google Gemini."),
                 ("hands_free", 'Listen for "Hey Jarvis"', "Starts the next time you open Glide. Needs a Gemini key."),
                 ("speak", "Say the result out loud", ""),
                 ("demo_mode", "Show Glide in screen recordings", "Starts the next time you open Glide."),

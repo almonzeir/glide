@@ -85,7 +85,18 @@ s.close()
 assert "error" in link.call("status")
 import pystray
 pystray.Icon.run_detached = lambda self, *_: None                    # build the menu without showing it
-icon = g.tray(types.SimpleNamespace(call=None, root=None), types.SimpleNamespace(busy=False), lambda *_: 0, lambda: 0, lambda: 0)
+icon = g.tray(types.SimpleNamespace(call=None, root=None), types.SimpleNamespace(busy=False), lambda *_: 0, lambda: 0, lambda: 0, lambda: 0)
 assert sum(1 for i in icon.menu.items if i.radio) == 3
+
+# live call: Glide's own voice from the speakers is not you; clearly louder speech is
+import call, numpy as np
+def tone(v): return (np.sin(np.arange(640) / 6) * v * 1.414).astype(np.int16).tobytes()
+e = call.EchoGuard()
+assert e.feed(tone(900), False, 0) == ([tone(900)], False)
+assert not any(e.feed(tone(500 + i % 5 * 20), True, 5000)[1] for i in range(300)), "heard itself"
+heard = [e.feed(tone(3000), True, 5000) for _ in range(5)]
+assert heard[-1][1] and len(heard[-1][0]) == 12 and heard[0] == ([bytes(1280)], False)
+names = {f.name for f in call.TOOLS[0].function_declarations}
+assert "answer_worker" in names and not any("approve" in n or "confirm" in n for n in names)
 srv.shutdown()
 print("parts checks OK")

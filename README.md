@@ -22,6 +22,8 @@ Say what you want. Glide opens up to **four windows at the same time**, works in
 
 **🧾 Proof, not promises.** Your request becomes a contract before the work starts. At the end, code looks at the disk and the page: are there 3 pictures, is any of them a copy, is the note in Arabic, do those exact words stand on the page? What is missing goes back to be finished.
 
+**📞 A live call.** Talk to it like a colleague. It answers in about half a second, works while you talk, takes *"also add a video"* in the middle of a job and tells you when it's done. You can interrupt it any time.
+
 **🧠 It learns the job, not the clicks.** Ask once for news about a product. Then say *"now do the same for the Nubian pyramids"*.
 
 **🧹 It tidies your Downloads.** Hundreds of loose files go into clear folders in one step. Nothing is deleted, and *"undo the tidy"* puts everything back.
@@ -56,9 +58,9 @@ Run the same line again to update. Your settings, history and learned jobs stay.
 | Press | To |
 |---|---|
 | `Ctrl` `Alt` `G` | Type a task |
-| "Hey Jarvis" | Say a task |
+| "Hey Jarvis" | Start a live call without touching the keyboard |
 | `Esc` `Esc` | Stop at once |
-| `Ctrl` `Alt` `M` | Push to talk |
+| `Ctrl` `Alt` `M` | Start or end a live call |
 | `Ctrl` `Alt` `H` | Turn listening on or off |
 
 ## You decide how much it may do
@@ -107,6 +109,7 @@ Most agents work in a queue: look, think, click, repeat. Glide's AI writes the w
 | `skills.py` | Learned jobs, and reusing them for a new subject |
 | `browser.py` | Reads and clicks web pages directly |
 | `tidy.py` | Sorting Downloads, and undo |
+| `call.py` | The live call: a fast voice in front, the hands behind it |
 | `models.py` | Any AI model, and your encrypted keys |
 | `settings.py`, `doctor.py` | The settings window and the setup check |
 | `link.py`, `glide_mcp.py` | Lets Claude Code and other agents offer Glide a task |
@@ -126,7 +129,7 @@ Now Claude Code can hand Glide a task and read back the result with its proof. Y
 - **The hands have no logins.** They use a separate browser, and buttons such as send, buy and delete are blocked for them.
 - **Messages need your yes.** In chat and mail apps, only a clear "yes" counts.
 - **You can always stop it.** Press Esc twice. If you move the mouse, Glide pauses.
-- **Your screen is sent to the AI you use** while a task runs. Close private windows first. With a model on your PC it stays there (Ollama models with "cloud" in the name are the exception). Voice always uses Google.
+- **Your screen is sent to the AI you use** while a task runs. Close private windows first. With a model on your PC it stays there (Ollama models with "cloud" in the name are the exception). During a live call your voice goes to Google Gemini. Approvals are never accepted by voice.
 - **A model you picked yourself is never swapped** for another one behind your back.
 - Keys saved in the settings are encrypted by Windows. Logins, logs and learned skills stay on your PC, and `.gitignore` keeps them out of Git.
 
@@ -137,7 +140,8 @@ An agent that controls a PC can make mistakes. Watch it work, and don't use it f
 - This is an early project, tested on **one** Windows 11 PC.
 - Other models are new here. We checked single steps with Gemma 4 on a laptop, but not whole jobs with four hands.
 - openSkydive and Open Skydive run on Mac and Linux too. Glide doesn't.
-- Voice and sending messages worked in earlier versions, but have not been retested in this one.
+- The live call is new. It passed a rehearsal with computer-made speech. With loud speakers and no headphones it may mishear itself.
+- Sending messages worked in an earlier version, but has not been retested in this one.
 - Learned skills sometimes choose clumsy search words. We asked for news about Sudan's pyramids and got a football club called Pyramids.
 - It has never been raced against Skydive, so we don't claim to beat it.
 
